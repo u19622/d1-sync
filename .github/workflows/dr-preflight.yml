@@ -30,4 +30,5 @@ jobs:
           "$RUNNER_TEMP/dr-venv/bin/pip" -q install psycopg2-binary==2.9.11
           "$RUNNER_TEMP/dr-venv/bin/python" -m unittest -q
       - name: Compare verified snapshots, strictly read only
-        run: "$RUNNER_TEMP/dr-venv/bin/python" sync_safe.py --mode inspect
+        run: |
+          "$RUNNER_TEMP/dr-venv/bin/python" sync_safe.py --mode inspect
