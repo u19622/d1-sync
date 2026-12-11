@@ -145,7 +145,8 @@ def key_expr(pk, qualifier=None):
 
 
 def manifest(cur, t, pk):
-    cur.execute(sql.SQL("SELECT {},md5(to_jsonb(x)::text) FROM {} x LIMIT %s").format(key_expr(pk,"x"),qualified(t)),(MAX_ROWS+1,))
+    value = sql.SQL("(to_jsonb(x)-'id')") if t=="configuracion" and pk==("organizacion_id","clave") else sql.SQL("to_jsonb(x)")
+    cur.execute(sql.SQL("SELECT {},md5({}::text) FROM {} x LIMIT %s").format(key_expr(pk,"x"),value,qualified(t)),(MAX_ROWS+1,))
     rows=cur.fetchall()
     if len(rows)>MAX_ROWS or len(dict(rows))!=len(rows):
         raise Guard("Manifiesto fuera del cupo o clave duplicada")
@@ -180,6 +181,17 @@ def changed_rows(source, target, table, cols, pk, keys):
     target.execute(sql.SQL("SELECT count(*) FROM {}").format(temp))
     if target.fetchone()[0]!=len(keys):
         raise Guard("No llegaron todas las filas seleccionadas")
+    if table=="configuracion":
+        # A seeded ID can differ without making this a different config item.
+        # Only update keys already present in both DBs, preserving Neon IDs.
+        assignments=sql.SQL(",").join(sql.SQL("{}=s.{}").format(sql.Identifier(c),sql.Identifier(c)) for c in cols if c not in (*pk,"id"))
+        target.execute(sql.SQL("UPDATE {} AS d SET {} FROM {} s WHERE d.organizacion_id=s.organizacion_id AND d.clave=s.clave").format(qualified(table),assignments,temp))
+        if target.rowcount!=len(keys):
+            raise Guard("Faltan claves de configuración; no se generaron IDs nuevos")
+        target.execute(sql.SQL("SELECT count(*) FROM {} s LEFT JOIN {} d ON d.organizacion_id=s.organizacion_id AND d.clave=s.clave WHERE to_jsonb(s)-'id' IS DISTINCT FROM to_jsonb(d)-'id'").format(temp,qualified(table)))
+        if target.fetchone()[0]:
+            raise Guard("Contenido de configuración no coincide")
+        return
     assignments=sql.SQL(",").join(sql.SQL("{}=excluded.{}").format(sql.Identifier(c),sql.Identifier(c)) for c in cols if c not in pk)
     conflict=sql.SQL("DO NOTHING") if table=="audit_log" or not assignments.as_string(target) else sql.SQL("DO UPDATE SET {} WHERE to_jsonb(d) IS DISTINCT FROM to_jsonb(excluded)").format(assignments)
     target.execute(sql.SQL("INSERT INTO {} AS d ({}) SELECT {} FROM {} WHERE TRUE ON CONFLICT ({}) {}").format(
@@ -263,7 +275,16 @@ def sync(src,dst,mode,tables=TABLES):
             if source_contract!=dest_contract:
                 raise Guard("El contrato de columnas o la clave no coincide")
             cols,pk=source_contract
+            if t=="configuracion":
+                pk=("organizacion_id","clave")
+                for cur in (sc,dc):
+                    cur.execute("""SELECT count(*) FROM pg_constraint WHERE conrelid='public.configuracion'::regclass
+                      AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (organizacion_id, clave)'""")
+                    if cur.fetchone()!=(1,):
+                        raise Guard("No se verificó la clave de negocio de configuración")
             s,tgt=manifest(sc,t,pk),manifest(dc,t,pk)
+            if t=="configuracion" and (s.keys()-tgt.keys()):
+                raise Guard("Configuraciones nuevas sin ID equivalente requieren revisión")
             keys,extra,immut=hashes(pk,s,tgt,t=="audit_log")
             if extra:
                 retained[t]=extra
