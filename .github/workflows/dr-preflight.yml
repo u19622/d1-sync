@@ -1,0 +1,33 @@
+name: DR - verificar réplica sin escribir
+on:
+  push:
+    branches: ['dr/sync-sin-poda']
+    paths: ['.github/workflows/dr-preflight.yml', 'sync_safe.py', 'test_rules.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dr-preflight-read-only
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      RAILWAY_URL: ${{ secrets.RAILWAY_URL }}
+      NEON_URL: ${{ secrets.NEON_URL }}
+      RAILWAY_ID_SHA256: '30be01be0702faeaf1aa23b18aa73ca67f9fb6a08a8bf2cc4c63bd45ace21447'
+      NEON_ID_SHA256: 'df022cb7b783f345bb10ec0c36928df8d0d16f855853581c96d6d9aad8c1ed20'
+      RAILWAY_CERT_SHA256: 'fa34bb2c07282d1b1d3facdcbd5ab6f58a0db66f422be5bc243e1235a9e0b352'
+    steps:
+      - name: Checkout reviewed revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Create isolated Python environment and check guardrails
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dr-venv"
+          "$RUNNER_TEMP/dr-venv/bin/pip" -q install psycopg2-binary==2.9.11
+          "$RUNNER_TEMP/dr-venv/bin/python" -m unittest -q
+      - name: Compare verified snapshots, strictly read only
+        run: "$RUNNER_TEMP/dr-venv/bin/python" sync_safe.py --mode inspect
