@@ -70,13 +70,15 @@ def guarded_url(value, expectation, default_port):
 
 def make_railway_ca(address, host, port, directory, fingerprint):
     if not re.fullmatch("[a-f0-9]{64}", fingerprint or ""):
-        raise Guard("No se configuró el certificado aprobado para Railway")
+        raise Guard("No se configuró la CA aprobada para Railway")
     proc = subprocess.run(
         [os.environ.get("DR_OPENSSL", "openssl"), "s_client", "-starttls", "postgres", "-showcerts", "-servername", host, "-connect", f"{address}:{port}"],
         input=b"", capture_output=True, timeout=10, check=False)
     certs = re.findall(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", proc.stdout, re.S)
-    if len(certs) != 2 or hashlib.sha256(ssl.PEM_cert_to_DER_cert(certs[0].decode())).hexdigest() != fingerprint:
-        raise Guard("El certificado de Railway no coincide; no se enviaron credenciales")
+    # Se fija la CA persistente (certs[1]); el certificado del servidor (certs[0]) cambia en cada redeploy.
+    # verify-full con esta CA sigue validando la cadena y el nombre del servidor.
+    if len(certs) != 2 or hashlib.sha256(ssl.PEM_cert_to_DER_cert(certs[1].decode())).hexdigest() != fingerprint:
+        raise Guard("La CA de Railway no coincide; no se enviaron credenciales")
     ca = os.path.join(directory, "ca.pem")
     with open(ca, "wb") as f:
         f.write(certs[1] + b"\n")
@@ -89,7 +91,7 @@ def connect(directory):
     if not source["host"].endswith(".rlwy.net") or not target["host"].endswith(".neon.tech"):
         raise Guard("Se requieren Railway como origen y Neon como destino")
     address = socket.gethostbyname(source["host"])
-    ca = make_railway_ca(address, source["host"], source["port"], directory, os.environ.get("RAILWAY_CERT_SHA256"))
+    ca = make_railway_ca(address, source["host"], source["port"], directory, os.environ.get("RAILWAY_CA_SHA256"))
     ca_system = ssl.get_default_verify_paths().cafile
     if not ca_system:
         raise Guard("Certificados de verificación del sistema no disponibles")

@@ -21,7 +21,7 @@ jobs:
       NEON_URL: ${{ secrets.NEON_URL }}
       RAILWAY_ID_SHA256: '30be01be0702faeaf1aa23b18aa73ca67f9fb6a08a8bf2cc4c63bd45ace21447'
       NEON_ID_SHA256: 'df022cb7b783f345bb10ec0c36928df8d0d16f855853581c96d6d9aad8c1ed20'
-      RAILWAY_CERT_SHA256: 'fa34bb2c07282d1b1d3facdcbd5ab6f58a0db66f422be5bc243e1235a9e0b352'
+      RAILWAY_CA_SHA256: 'c3c20792b66ffbd249d661e7dcb253e9f7989b2d4d91537a3b4697ad194bed3f'
     steps:
       - name: Checkout reviewed revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
