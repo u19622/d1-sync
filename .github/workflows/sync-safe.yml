@@ -1,7 +1,8 @@
 name: D1 Sync seguro sin borrados
 on:
   schedule:
-    - cron: '13,43 * * * *'
+    # Respaldo del disparo de Railway (7, 11, 15, 19 y 23 h Lima): 30 min después, en UTC.
+    - cron: '30 0,4,12,16,20 * * *'
   workflow_dispatch:
   push:
     branches: ['main']
