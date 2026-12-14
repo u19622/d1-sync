@@ -22,12 +22,51 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Test fallback without database credentials
         run: python3 -m unittest -v test_sync_slot
+      - name: Create a synthetic receipt
+        run: printf '{"status":"synthetic-ci-only"}\n' > "$RUNNER_TEMP/test-slot-receipt.json"
+      - name: Upload synthetic receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d1-slot-test-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-slot-receipt.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify receipt metadata through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_RECEIPT: d1-slot-test-only-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          root = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}"
+          name = os.environ['TEST_RECEIPT']
+          request = Request(root + '/actions/artifacts?' + urlencode({'name': name}), headers={
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+          })
+          for _ in range(6):
+              with urlopen(request, timeout=8) as response:
+                  artifacts = json.load(response)['artifacts']
+              for artifact in artifacts:
+                  run = artifact.get('workflow_run') or {}
+                  if (artifact['name'] == name and not artifact['expired']
+                      and run.get('id') == int(os.environ['GITHUB_RUN_ID'])
+                      and all(run.get(key) for key in ('head_repository_id','head_branch','head_sha'))):
+                      print('Verified real artifact upload and same-repository metadata.')
+                      raise SystemExit(0)
+              time.sleep(3)
+          raise SystemExit('Uploaded test receipt was not observable through the artifact API.')
+          PY
   sync:
     if: github.repository == 'u19622/d1-sync' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
     runs-on: ubuntu-24.04
