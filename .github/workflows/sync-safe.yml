@@ -4,19 +4,79 @@ on:
     # Respaldo del disparo de Railway (7, 11, 15, 19 y 23 h Lima): 30 min después, en UTC.
     - cron: '30 0,4,12,16,20 * * *'
   workflow_dispatch:
+    inputs:
+      force_sync:
+        description: 'Ejecutar aunque este turno ya tenga un corte validado'
+        type: boolean
+        default: false
+  pull_request:
+    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py', 'sync_slot.py', 'test_sync_slot.py']
   push:
     branches: ['main']
-    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py']
+    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py', 'sync_slot.py', 'test_sync_slot.py']
 permissions:
   contents: read
-concurrency:
-  group: d1-neon-official-safe-sync
-  cancel-in-progress: false
 jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test fallback without database credentials
+        run: python3 -m unittest -v test_sync_slot
+      - name: Create a synthetic receipt
+        run: printf '{"status":"synthetic-ci-only"}\n' > "$RUNNER_TEMP/test-slot-receipt.json"
+      - name: Upload synthetic receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d1-slot-test-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-slot-receipt.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify receipt metadata through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_RECEIPT: d1-slot-test-only-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          root = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}"
+          name = os.environ['TEST_RECEIPT']
+          request = Request(root + '/actions/artifacts?' + urlencode({'name': name}), headers={
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+          })
+          for _ in range(6):
+              with urlopen(request, timeout=8) as response:
+                  artifacts = json.load(response)['artifacts']
+              for artifact in artifacts:
+                  run = artifact.get('workflow_run') or {}
+                  if (artifact['name'] == name and not artifact['expired']
+                      and run.get('id') == int(os.environ['GITHUB_RUN_ID'])
+                      and all(run.get(key) for key in ('head_repository_id','head_branch','head_sha'))):
+                      print('Verified real artifact upload and same-repository metadata.')
+                      raise SystemExit(0)
+              time.sleep(3)
+          raise SystemExit('Uploaded test receipt was not observable through the artifact API.')
+          PY
   sync:
-    if: github.repository == 'u19622/d1-sync' && github.ref == 'refs/heads/main'
+    if: github.repository == 'u19622/d1-sync' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: d1-neon-official-safe-sync
+      queue: max
     env:
       RAILWAY_URL: ${{ secrets.RAILWAY_URL }}
       NEON_URL: ${{ secrets.NEON_URL }}
@@ -34,7 +94,19 @@ jobs:
           "$RUNNER_TEMP/d1-sync/bin/pip" -q install psycopg2-binary==2.9.11
           "$RUNNER_TEMP/d1-sync/bin/python" -m unittest -q
       - name: Sync approved schedule; inspect only after pushes
+        id: slot_sync
         env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_SYNC: ${{ inputs.force_sync }}
           RUN_MODE: ${{ github.event_name == 'push' && 'inspect' || 'apply' }}
         run: |
-          "$RUNNER_TEMP/d1-sync/bin/python" sync_safe.py --mode "$RUN_MODE"
+          "$RUNNER_TEMP/d1-sync/bin/python" sync_slot.py --mode "$RUN_MODE" --receipt "$RUNNER_TEMP/d1-sync-receipt.json"
+      - name: Save validated slot receipt
+        if: steps.slot_sync.outputs.receipt_name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.slot_sync.outputs.receipt_name }}
+          path: ${{ runner.temp }}/d1-sync-receipt.json
+          retention-days: 2
+          if-no-files-found: error
