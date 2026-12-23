@@ -4,37 +4,62 @@ on:
     # Respaldo del disparo de Railway (7, 11, 15, 19 y 23 h Lima): 30 min después, en UTC.
     - cron: '30 0,4,12,16,20 * * *'
   workflow_dispatch:
+  pull_request:
+    branches: ['main']
+    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py', 'cycle_guard.py', 'test_cycle_guard.py']
   push:
     branches: ['main']
-    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py']
+    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py', 'cycle_guard.py', 'test_cycle_guard.py']
 permissions:
   contents: read
+  actions: read
 concurrency:
-  group: d1-neon-official-safe-sync
+  group: ${{ github.event_name == 'pull_request' && format('d1-neon-check-{0}', github.event.pull_request.number) || 'd1-neon-official-safe-sync' }}
   cancel-in-progress: false
 jobs:
+  test-cycle:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test guard without production credentials
+        run: |
+          python3 -m venv "$RUNNER_TEMP/d1-sync-test"
+          "$RUNNER_TEMP/d1-sync-test/bin/pip" -q install psycopg2-binary==2.9.11
+          "$RUNNER_TEMP/d1-sync-test/bin/python" -m unittest -v
   sync:
     if: github.repository == 'u19622/d1-sync' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
-    env:
-      RAILWAY_URL: ${{ secrets.RAILWAY_URL }}
-      NEON_URL: ${{ secrets.NEON_URL }}
-      RAILWAY_ID_SHA256: '30be01be0702faeaf1aa23b18aa73ca67f9fb6a08a8bf2cc4c63bd45ace21447'
-      NEON_ID_SHA256: 'df022cb7b783f345bb10ec0c36928df8d0d16f855853581c96d6d9aad8c1ed20'
-      RAILWAY_CA_SHA256: 'c3c20792b66ffbd249d661e7dcb253e9f7989b2d4d91537a3b4697ad194bed3f'
     steps:
       - name: Checkout reviewed revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Validate cycle and avoid redundant copies
+        id: cycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m unittest -q test_cycle_guard
+          python3 cycle_guard.py
       - name: Install one pinned dependency and verify guardrails
+        if: steps.cycle.outputs.mode == 'inspect' || steps.cycle.outputs.mode == 'apply'
         run: |
           python3 -m venv "$RUNNER_TEMP/d1-sync"
           "$RUNNER_TEMP/d1-sync/bin/pip" -q install psycopg2-binary==2.9.11
           "$RUNNER_TEMP/d1-sync/bin/python" -m unittest -q
       - name: Sync approved schedule; inspect only after pushes
+        if: steps.cycle.outputs.mode == 'inspect' || steps.cycle.outputs.mode == 'apply'
         env:
-          RUN_MODE: ${{ github.event_name == 'push' && 'inspect' || 'apply' }}
+          RUN_MODE: ${{ steps.cycle.outputs.mode }}
+          RAILWAY_URL: ${{ secrets.RAILWAY_URL }}
+          NEON_URL: ${{ secrets.NEON_URL }}
+          RAILWAY_ID_SHA256: '30be01be0702faeaf1aa23b18aa73ca67f9fb6a08a8bf2cc4c63bd45ace21447'
+          NEON_ID_SHA256: 'df022cb7b783f345bb10ec0c36928df8d0d16f855853581c96d6d9aad8c1ed20'
+          RAILWAY_CA_SHA256: 'c3c20792b66ffbd249d661e7dcb253e9f7989b2d4d91537a3b4697ad194bed3f'
         run: |
           "$RUNNER_TEMP/d1-sync/bin/python" sync_safe.py --mode "$RUN_MODE"
