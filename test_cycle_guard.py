@@ -59,6 +59,9 @@ class CycleTests(unittest.TestCase):
     def test_old_completed_run_ignored(self):
         old=run(1); old["updated_at"]="2026-12-22T23:59:00Z"
         self.assertEqual(decide("schedule",ts("2026-12-23T00:39:00Z"),2,fake([old],{}))[0],"apply")
+    def test_rerun_same_run_does_not_repeat(self):
+        g=fake([], {2:log("2026-12-23T00:01:30Z")})
+        self.assertEqual(decide("workflow_dispatch",ts("2026-12-23T00:39:00Z"),2,g,attempt=2)[0],"skip_verified")
     def test_push_only_inspect(self):
         self.assertEqual(decide("push",ts("2026-12-23T00:39:00Z"),2,None)[0],"inspect")
     def test_incomplete_evidence_fails(self):
