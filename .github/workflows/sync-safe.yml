@@ -4,6 +4,9 @@ on:
     # Respaldo del disparo de Railway (7, 11, 15, 19 y 23 h Lima): 30 min después, en UTC.
     - cron: '30 0,4,12,16,20 * * *'
   workflow_dispatch:
+  pull_request:
+    branches: ['main']
+    paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py', 'cycle_guard.py', 'test_cycle_guard.py']
   push:
     branches: ['main']
     paths: ['.github/workflows/sync-safe.yml', 'sync_safe.py', 'test_rules.py', 'cycle_guard.py', 'test_cycle_guard.py']
@@ -11,9 +14,22 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: d1-neon-official-safe-sync
+  group: ${{ github.event_name == 'pull_request' && format('d1-neon-check-{0}', github.event.pull_request.number) || 'd1-neon-official-safe-sync' }}
   cancel-in-progress: false
 jobs:
+  test-cycle:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test guard without production credentials
+        run: |
+          python3 -m venv "$RUNNER_TEMP/d1-sync-test"
+          "$RUNNER_TEMP/d1-sync-test/bin/pip" -q install psycopg2-binary==2.9.11
+          "$RUNNER_TEMP/d1-sync-test/bin/python" -m unittest -v
   sync:
     if: github.repository == 'u19622/d1-sync' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
