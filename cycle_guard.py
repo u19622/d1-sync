@@ -104,7 +104,33 @@ def collection(get, path, key):
     except (ValueError, TypeError, KeyError, AttributeError):
         raise Unknown("Invalid GitHub evidence response") from None
 
-def prior_cut(get, current_id, start, end):
+def job_cut(get, path, start, end):
+    jobs = collection(get, path, "jobs")
+    for job in jobs:
+        jid = job.get("id")
+        if job.get("name") != "sync" or job.get("status") != "completed":
+            continue
+        if job.get("conclusion") == "skipped":
+            continue
+        copy_steps = [s for s in job.get("steps", []) if s.get("name") ==
+                      "Sync approved schedule; inspect only after pushes"]
+        if copy_steps and all(s.get("conclusion") == "skipped" for s in copy_steps):
+            continue
+        if not isinstance(jid, int):
+            raise Unknown("Invalid job ID")
+        cut = matching_cut(get(f"/actions/jobs/{jid}/logs"), start, end)
+        if cut is not None:
+            return cut
+    return None
+
+
+def prior_cut(get, current_id, start, end, attempt=1):
+    if not 1 <= attempt <= 50:
+        raise Unknown("Invalid run attempt")
+    for previous in range(attempt - 1, 0, -1):
+        cut = job_cut(get, f"/actions/runs/{current_id}/attempts/{previous}/jobs?per_page=100", start, end)
+        if cut is not None:
+            return current_id, cut
     # Include a little history to cover delayed execution across a boundary.
     since = (start - dt.timedelta(hours=4)).isoformat().replace("+00:00", "Z")
     query = urllib.parse.urlencode({"branch": "main", "status": "completed",
@@ -126,28 +152,12 @@ def prior_cut(get, current_id, start, end):
         if not isinstance(rid, int):
             raise Unknown("Invalid run ID")
         # An applied result is evidence even if a later job step failed.
-        jobs = collection(get, f"/actions/runs/{rid}/jobs?per_page=100", "jobs")
-        for job in jobs:
-            jid = job.get("id")
-            if job.get("name") != "sync" or job.get("status") != "completed":
-                continue
-            if job.get("conclusion") == "skipped":
-                continue
-            # If the authoritative step was skipped, no copy was attempted.
-            steps = job.get("steps", [])
-            copy_steps = [s for s in steps if s.get("name") ==
-                          "Sync approved schedule; inspect only after pushes"]
-            if copy_steps and all(s.get("conclusion") == "skipped" for s in copy_steps):
-                continue
-            if not isinstance(jid, int):
-                raise Unknown("Invalid job ID")
-            log = get(f"/actions/jobs/{jid}/logs")
-            cut = matching_cut(log, start, end)
-            if cut is not None:
-                return rid, cut
+        cut = job_cut(get, f"/actions/runs/{rid}/jobs?per_page=100", start, end)
+        if cut is not None:
+            return rid, cut
     return None
 
-def decide(event, now, current_id, get):
+def decide(event, now, current_id, get, attempt=1):
     if event == "push":
         return "inspect", None
     if event not in EVENTS:
@@ -155,7 +165,7 @@ def decide(event, now, current_id, get):
     window = cycle(now)
     if window is None:
         return "skip_night", None
-    prior = prior_cut(get, current_id, *window)
+    prior = prior_cut(get, current_id, *window, attempt=attempt)
     return ("skip_verified", prior) if prior else ("apply", None)
 
 def main():
@@ -164,7 +174,7 @@ def main():
         if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/main":
             raise Unknown("Unexpected repository or branch")
         get = make_get(os.environ.get("GH_TOKEN")) if event in EVENTS else None
-        mode, prior = decide(event, dt.datetime.now(UTC), int(os.environ["GITHUB_RUN_ID"]), get)
+        mode, prior = decide(event, dt.datetime.now(UTC), int(os.environ["GITHUB_RUN_ID"]), get, int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")))
         if prior:
             print(f"DR_SYNC_SKIP=verified_prior run={prior[0]} source_cut_utc={prior[1].isoformat()}")
         elif mode == "skip_night":
